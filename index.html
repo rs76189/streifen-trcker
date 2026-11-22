@@ -547,6 +547,10 @@
       <svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="1.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/></svg>
       Verlauf
     </button>
+    <button class="tab" data-tab="rueckblick" aria-label="Rückblick">
+      <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+      Rückblick
+    </button>
     <button class="tab" data-tab="verwalten" aria-label="Verwalten">
       <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="1.8" fill="currentColor" stroke="none"/><circle cx="16" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="11" cy="18" r="1.8" fill="currentColor" stroke="none"/></svg>
       Verwalten
@@ -610,7 +614,9 @@
       foodLibrary: [],
       purchasePauses: [],
       holdoutTimers: [],
-      notes: []
+      notes: [],
+      dailyPriorities: [],
+      eveningReflections: []
     };
   }
 
@@ -630,6 +636,8 @@
           if (!Array.isArray(parsed.purchasePauses)) parsed.purchasePauses = [];
           if (!Array.isArray(parsed.holdoutTimers)) parsed.holdoutTimers = [];
           if (!Array.isArray(parsed.notes)) parsed.notes = [];
+          if (!Array.isArray(parsed.dailyPriorities)) parsed.dailyPriorities = [];
+          if (!Array.isArray(parsed.eveningReflections)) parsed.eveningReflections = [];
           return parsed;
         }
       }
@@ -1050,6 +1058,7 @@
       }
       html += '</section>';
     });
+    html += renderTodayPrioritiesSection();
     html += renderHoldoutSection();
     return html;
   }
@@ -1624,6 +1633,182 @@
     return html;
   }
 
+  /* ---------------- Tagesprioritäten & Abend-Rückblick ---------------- */
+
+  var rueckblickDate = todayStr();
+
+  function prioritiesForDate(dateStr){
+    return data.dailyPriorities.filter(function(p){ return p.date === dateStr; });
+  }
+
+  function reflectionForDate(dateStr){
+    return data.eveningReflections.find(function(r){ return r.date === dateStr; }) || {
+      date: dateStr,
+      easyWay: "",
+      proudOf: "",
+      updatedAt: null
+    };
+  }
+
+  function renderTodayPrioritiesSection(){
+    var today = todayStr();
+    var items = prioritiesForDate(today);
+    var html = '<section><h2 class="cat-title" style="--catcolor:var(--accent-prod)">Tagesprioritäten (Heute)</h2>';
+    if (items.length === 0){
+      html += '<p class="empty-hint">Noch keine Priorität für heute eingetragen.</p>';
+    } else {
+      html += '<ul class="tracker-list">';
+      items.forEach(function(item){
+        var metaParts = [];
+        if (item.when) metaParts.push("Wann: " + escapeHtml(item.when));
+        if (item.where) metaParts.push("Wo: " + escapeHtml(item.where));
+        html += '<li class="tracker-row" style="align-items:flex-start; gap:10px;">' +
+          '<input type="checkbox" class="check-native" data-prio-toggle="' + item.id + '"' + (item.done ? ' checked' : '') + ' style="margin-top:3px;">' +
+          '<div style="flex:1;">' +
+            '<div class="tracker-name"' + (item.done ? ' style="color:var(--ink-faint);text-decoration:line-through;"' : '') + '>' + escapeHtml(item.title) + '</div>' +
+            (metaParts.length ? '<div style="font-size:0.78rem; color:var(--ink-soft); margin-top:2px;">' + metaParts.join(" · ") + '</div>' : '') +
+          '</div>' +
+          '<button type="button" class="icon-btn danger" data-prio-delete="' + item.id + '" aria-label="Löschen">✕</button>' +
+        '</li>';
+      });
+      html += '</ul>';
+    }
+    html += '<form class="add-form-col" data-prio-form="' + today + '" style="margin-top:10px;">' +
+      '<input type="text" name="title" placeholder="Priorität für heute …" maxlength="90" required>' +
+      '<div style="display:flex; gap:8px;">' +
+        '<input type="text" name="when" placeholder="Wann (z. B. 09:00)" maxlength="40" style="flex:1;">' +
+        '<input type="text" name="where" placeholder="Wo (z. B. Schreibtisch)" maxlength="50" style="flex:1;">' +
+      '</div>' +
+      '<button type="submit">Priorität hinzufügen</button>' +
+    '</form>';
+    html += '</section>';
+    return html;
+  }
+
+  function renderRueckblick(){
+    var selDate = rueckblickDate || todayStr();
+    var prios = prioritiesForDate(selDate);
+    var ref = reflectionForDate(selDate);
+    var doneCount = prios.filter(function(p){ return p.done; }).length;
+
+    // Collect all dates that have entries so the user can jump through past summaries easily
+    var dateSet = new Set([todayStr(), selDate]);
+    data.dailyPriorities.forEach(function(p){ if (p.date) dateSet.add(p.date); });
+    data.eveningReflections.forEach(function(r){ if (r.date) dateSet.add(r.date); });
+    var allDates = Array.from(dateSet).sort().reverse();
+
+    var dateChips = allDates.slice(0, 10).map(function(d){
+      var label = d === todayStr() ? "Heute (" + d + ")" : d;
+      return '<button type="button" class="chip' + (d === selDate ? ' active' : '') + '" data-rb-date="' + d + '">' + escapeHtml(label) + '</button>';
+    }).join("");
+
+    // 1. Tagesprioritäten mit Wann & Wo
+    var html = '' +
+      '<section class="cal-header">' +
+        '<button type="button" class="nav-btn" data-rb-nav="-1" aria-label="Vorheriger Tag">‹</button>' +
+        '<div style="text-align:center;">' +
+          '<div class="cal-title">' + (selDate === todayStr() ? 'Heute · ' + selDate : selDate) + '</div>' +
+          '<div style="font-size:0.75rem; color:var(--ink-soft);">Prioritäten &amp; Abend-Rückblick</div>' +
+        '</div>' +
+        '<button type="button" class="nav-btn" data-rb-nav="1" aria-label="Nächster Tag">›</button>' +
+      '</section>';
+
+    if (dateChips){
+      html += '<section class="chips-row" style="margin-top:-10px !important;">' + dateChips + '</section>';
+    }
+
+    html += '<section class="cat-block">' +
+      '<h2 class="cat-title" style="--catcolor:var(--accent-prod)">Tagesprioritäten (Wann &amp; Wo)</h2>';
+
+    if (prios.length === 0){
+      html += '<p class="empty-hint">Für diesen Tag sind noch keine Prioritäten erfasst.</p>';
+    } else {
+      html += '<ul class="tracker-list">';
+      prios.forEach(function(p){
+        var details = [];
+        if (p.when) details.push("Wann: " + escapeHtml(p.when));
+        if (p.where) details.push("Wo: " + escapeHtml(p.where));
+        html += '<li class="tracker-row" style="align-items:flex-start; gap:10px;">' +
+          '<input type="checkbox" class="check-native" data-prio-toggle="' + p.id + '"' + (p.done ? ' checked' : '') + ' style="margin-top:3px;">' +
+          '<div style="flex:1;">' +
+            '<div class="tracker-name"' + (p.done ? ' style="color:var(--ink-faint);text-decoration:line-through;"' : '') + '>' + escapeHtml(p.title) + '</div>' +
+            (details.length ? '<div style="font-size:0.78rem; color:var(--ink-soft); margin-top:2px;">' + details.join(" · ") + '</div>' : '') +
+          '</div>' +
+          '<button type="button" class="icon-btn danger" data-prio-delete="' + p.id + '" aria-label="Löschen">✕</button>' +
+        '</li>';
+      });
+      html += '</ul>';
+    }
+
+    html += '<form class="add-form-col" data-prio-form="' + selDate + '" style="margin-top:10px;">' +
+      '<input type="text" name="title" placeholder="Tagespriorität eintragen …" maxlength="90" required>' +
+      '<div style="display:flex; gap:8px;">' +
+        '<input type="text" name="when" placeholder="Wann (z. B. 14:00)" maxlength="40" style="flex:1;">' +
+        '<input type="text" name="where" placeholder="Wo (z. B. Büro)" maxlength="50" style="flex:1;">' +
+      '</div>' +
+      '<button type="submit">Priorität speichern</button>' +
+    '</form>' +
+    '</section>';
+
+    // 2. Abend-Reflexion: Einfacher Weg & Worauf ich stolz bin
+    html += '<section class="cat-block">' +
+      '<h2 class="cat-title" style="--catcolor:var(--accent-sport)">Abend-Check-in</h2>' +
+      '<form class="add-form-col" id="eveningReflectionForm" data-rb-save-date="' + selDate + '">' +
+        '<label style="font-size:0.82rem; color:var(--ink-soft);">Wo habe ich heute den einfachen Weg genommen?</label>' +
+        '<textarea name="easyWay" rows="3" placeholder="Ehrlich notieren, wo du abgekürzt oder aufgeschoben hast …" maxlength="600">' + escapeHtml(ref.easyWay || "") + '</textarea>' +
+        '<label style="font-size:0.82rem; color:var(--ink-soft); margin-top:4px;">Worauf bin ich heute stolz?</label>' +
+        '<textarea name="proudOf" rows="3" placeholder="Was hast du durchgezogen, gemeistert oder gut gemacht? …" maxlength="600">' + escapeHtml(ref.proudOf || "") + '</textarea>' +
+        '<button type="submit">Abend-Eintrag speichern</button>' +
+      '</form>' +
+    '</section>';
+
+    // 3. Zusammengefasster Rückblick für den ausgewählten Tag + Verlauf vergangener Tage
+    html += '<section class="cat-block">' +
+      '<h2 class="cat-title" style="--catcolor:var(--accent-habit)">Zusammenfassung (' + escapeHtml(selDate) + ')</h2>' +
+      '<div class="session-card"><div class="session-body" style="padding-top:14px;">' +
+        '<div style="font-size:0.84rem; font-weight:600; color:var(--ink);">Prioritäten (' + doneCount + '/' + prios.length + ' erledigt)</div>';
+    if (prios.length === 0){
+      html += '<div class="session-note">Keine Prioritäten hinterlegt.</div>';
+    } else {
+      prios.forEach(function(p){
+        var mark = p.done ? "✓" : "○";
+        var extra = [];
+        if (p.when) extra.push(p.when);
+        if (p.where) extra.push(p.where);
+        html += '<div class="set-row" style="color:var(--ink);"><span>' + mark + ' ' + escapeHtml(p.title) + (extra.length ? ' <span style="color:var(--ink-soft);">(' + extra.join(" · ") + ')</span>' : '') + '</span></div>';
+      });
+    }
+    html += '<div style="font-size:0.84rem; font-weight:600; color:var(--ink); margin-top:12px;">Einfacher Weg</div>' +
+      '<div style="white-space:pre-wrap; font-size:0.88rem; color:var(--ink-soft); margin-top:2px;">' + (ref.easyWay ? escapeHtml(ref.easyWay) : "Noch nichts eingetragen.") + '</div>' +
+      '<div style="font-size:0.84rem; font-weight:600; color:var(--ink); margin-top:12px;">Darauf bin ich stolz</div>' +
+      '<div style="white-space:pre-wrap; font-size:0.88rem; color:var(--ink-soft); margin-top:2px;">' + (ref.proudOf ? escapeHtml(ref.proudOf) : "Noch nichts eingetragen.") + '</div>' +
+      '</div></div>' +
+    '</section>';
+
+    // Verlauf aller gespeicherten Rückblicke
+    var pastRefs = data.eveningReflections.slice().sort(function(a,b){ return a.date < b.date ? 1 : -1; });
+    if (pastRefs.length > 0){
+      html += '<section class="cat-block">' +
+        '<h2 class="cat-title" style="--catcolor:var(--accent-neutral)">Gespeicherte Tagesrückblicke</h2>';
+      pastRefs.forEach(function(r){
+        var dayPrios = prioritiesForDate(r.date);
+        var dayDone = dayPrios.filter(function(x){ return x.done; }).length;
+        html += '<div class="session-card"><div class="session-body" style="padding-top:12px;">' +
+          '<div style="display:flex; justify-content:space-between; align-items:center;">' +
+            '<span class="session-date">' + escapeHtml(r.date) + '</span>' +
+            '<button type="button" class="link-btn" data-rb-open="' + r.date + '" style="font-size:0.8rem;">Ansehen / Bearbeiten</button>' +
+          '</div>' +
+          '<div class="session-summary">Prioritäten: ' + dayDone + '/' + dayPrios.length + ' erledigt</div>' +
+          (r.easyWay ? '<div style="font-size:0.84rem; margin-top:6px;"><strong>Einfacher Weg:</strong> ' + escapeHtml(r.easyWay) + '</div>' : '') +
+          (r.proudOf ? '<div style="font-size:0.84rem; margin-top:4px;"><strong>Stolz auf:</strong> ' + escapeHtml(r.proudOf) + '</div>' : '') +
+        '</div></div>';
+      });
+      html += '</section>';
+    }
+
+    return html;
+  }
+
   function renderVerwalten(){
     var html = '<section class="manage-intro"><p>Trage hier deine Tracker ein – pro Kategorie so viele du möchtest.</p></section>';
     Object.keys(CATEGORIES).forEach(function(catKey){
@@ -1663,7 +1848,7 @@
 
   /* ---------------- routing / render ---------------- */
 
-  var TABS = { heute:renderHeute, lernen:renderLernen, sport:renderSport, kaufpause:renderKaufpause, notizen:renderNotizen, verlauf:renderVerlauf, verwalten:renderVerwalten };
+  var TABS = { heute:renderHeute, lernen:renderLernen, sport:renderSport, kaufpause:renderKaufpause, notizen:renderNotizen, verlauf:renderVerlauf, rueckblick:renderRueckblick, verwalten:renderVerwalten };
 
   function render(){
     document.getElementById("todayDateLabel").textContent = formatHeaderDate();
@@ -2024,6 +2209,38 @@
       return;
     }
 
+    // ---- Tagesprioritäten & Rückblick ----
+    el = ev.target.closest("[data-prio-delete]");
+    if (el){
+      var pid = el.getAttribute("data-prio-delete");
+      data.dailyPriorities = data.dailyPriorities.filter(function(p){ return p.id !== pid; });
+      save(); render();
+      return;
+    }
+
+    el = ev.target.closest("[data-rb-date]");
+    if (el){
+      rueckblickDate = el.getAttribute("data-rb-date");
+      render();
+      return;
+    }
+
+    el = ev.target.closest("[data-rb-open]");
+    if (el){
+      rueckblickDate = el.getAttribute("data-rb-open");
+      activeTab = "rueckblick";
+      render();
+      return;
+    }
+
+    el = ev.target.closest("[data-rb-nav]");
+    if (el){
+      var rbDir = parseInt(el.getAttribute("data-rb-nav"), 10);
+      rueckblickDate = addDays(rueckblickDate || todayStr(), rbDir);
+      render();
+      return;
+    }
+
     // ---- Notizen ----
     el = ev.target.closest("[data-note-delete]");
     if (el){
@@ -2122,6 +2339,12 @@
   });
 
   document.getElementById("view").addEventListener("change", function(ev){
+    if (ev.target.matches("[data-prio-toggle]")){
+      var pToggleId = ev.target.getAttribute("data-prio-toggle");
+      var pItem = data.dailyPriorities.find(function(x){ return x.id === pToggleId; });
+      if (pItem){ pItem.done = !pItem.done; save(); render(); }
+      return;
+    }
     if (ev.target.matches("[data-study-plan-toggle]")){
       var spId = ev.target.getAttribute("data-study-plan-toggle");
       var item = data.studyPlan.find(function(x){ return x.id===spId; });
@@ -2144,6 +2367,8 @@
             if (!Array.isArray(parsed.studyPlan)) parsed.studyPlan = [];
             if (!Array.isArray(parsed.workoutSessions)) parsed.workoutSessions = [];
             if (!Array.isArray(parsed.trainingPlans)) parsed.trainingPlans = [];
+            if (!Array.isArray(parsed.dailyPriorities)) parsed.dailyPriorities = [];
+            if (!Array.isArray(parsed.eveningReflections)) parsed.eveningReflections = [];
             data = parsed;
             save();
             selectedPlanId = null;
@@ -2335,6 +2560,51 @@
         durationHours: newPauseDuration,
         decision: null
       });
+      save(); render();
+      return;
+    }
+
+    form = ev.target.closest("[data-prio-form]");
+    if (form){
+      ev.preventDefault();
+      var pDate = form.getAttribute("data-prio-form") || todayStr();
+      var pTitleIn = form.querySelector('input[name="title"]');
+      var pWhenIn = form.querySelector('input[name="when"]');
+      var pWhereIn = form.querySelector('input[name="where"]');
+      var pTitleVal = pTitleIn ? pTitleIn.value.trim() : "";
+      if (!pTitleVal) return;
+      data.dailyPriorities.push({
+        id: makeId(),
+        date: pDate,
+        title: pTitleVal.slice(0, 90),
+        when: pWhenIn ? pWhenIn.value.trim().slice(0, 40) : "",
+        where: pWhereIn ? pWhereIn.value.trim().slice(0, 50) : "",
+        done: false
+      });
+      save(); render();
+      return;
+    }
+
+    form = ev.target.closest("#eveningReflectionForm");
+    if (form){
+      ev.preventDefault();
+      var rDate = form.getAttribute("data-rb-save-date") || rueckblickDate || todayStr();
+      var easyIn = form.querySelector('textarea[name="easyWay"]');
+      var proudIn = form.querySelector('textarea[name="proudOf"]');
+      var easyVal = easyIn ? easyIn.value.trim().slice(0, 600) : "";
+      var proudVal = proudIn ? proudIn.value.trim().slice(0, 600) : "";
+      var existingIdx = data.eveningReflections.findIndex(function(r){ return r.date === rDate; });
+      var entryObj = {
+        date: rDate,
+        easyWay: easyVal,
+        proudOf: proudVal,
+        updatedAt: Date.now()
+      };
+      if (existingIdx >= 0){
+        data.eveningReflections[existingIdx] = entryObj;
+      } else {
+        data.eveningReflections.push(entryObj);
+      }
       save(); render();
       return;
     }
