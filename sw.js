@@ -1,4 +1,4 @@
-const CACHE_NAME = "habits-cache-v5";
+const CACHE_NAME = "habits-cache-v6";
 const ASSETS = [
   "./",
   "./index.html",
@@ -25,6 +25,9 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
+  if (event.request.url.includes("openfoodfacts.org")) {
+    return;
+  }
   const isAppShell = event.request.mode === "navigate" || event.request.url.endsWith("index.html") || event.request.url.endsWith("manifest.json");
 
   if (isAppShell) {

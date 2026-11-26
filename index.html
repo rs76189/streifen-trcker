@@ -824,13 +824,77 @@
     return h>0 ? (h+" Std. "+m+" Min.") : (m+" Min.");
   }
 
-  /* ---------------- Ernährung ---------------- */
+  /* ---------------- Ernährung & Lebensmitteldatenbank (Open Food Facts) ---------------- */
+
+  var foodDbQuery = "";
+  var foodDbResults = [];
+  var foodDbLoading = false;
+  var foodDbError = "";
+  var foodDbSelected = null;
+  var foodDbGrams = 100;
 
   function nutritionEntriesForDate(dateStr){
     return data.nutritionEntries.filter(function(e){ return e.date===dateStr; });
   }
   function nutritionTotalForDate(dateStr){
     return nutritionEntriesForDate(dateStr).reduce(function(s,e){ return s+e.calories; }, 0);
+  }
+
+  function searchOpenFoodFacts(query){
+    var q = (query || "").trim();
+    foodDbQuery = q;
+    foodDbSelected = null;
+    if (!q){
+      foodDbResults = [];
+      foodDbError = "";
+      foodDbLoading = false;
+      render();
+      return;
+    }
+    foodDbLoading = true;
+    foodDbError = "";
+    render();
+
+    var url = "https://world.openfoodfacts.org/cgi/search.pl?search_terms=" +
+      encodeURIComponent(q) +
+      "&search_simple=1&action=process&json=1&page_size=12&fields=product_name,product_name_de,brands,nutriments,code";
+
+    fetch(url)
+      .then(function(res){
+        if (!res.ok) throw new Error("Netzwerkfehler (" + res.status + ")");
+        return res.json();
+      })
+      .then(function(json){
+        var products = (json && Array.isArray(json.products)) ? json.products : [];
+        var mapped = [];
+        products.forEach(function(p){
+          var name = (p.product_name_de || p.product_name || "").trim();
+          var nutr = p.nutriments || {};
+          var kcal = nutr["energy-kcal_100g"];
+          if (typeof kcal !== "number" || isNaN(kcal)){
+            if (typeof nutr["energy-kcal"] === "number") kcal = nutr["energy-kcal"];
+            else if (typeof nutr["energy_100g"] === "number") kcal = Math.round(nutr["energy_100g"] / 4.184);
+          }
+          if (name && typeof kcal === "number" && !isNaN(kcal) && kcal >= 0){
+            mapped.push({
+              code: p.code || makeId(),
+              name: name,
+              brand: (p.brands || "").split(",")[0].trim(),
+              kcal100: Math.round(kcal)
+            });
+          }
+        });
+        foodDbResults = mapped;
+        foodDbLoading = false;
+        foodDbError = mapped.length === 0 ? "Keine Treffer mit Kalorienangabe gefunden." : "";
+        render();
+      })
+      .catch(function(){
+        foodDbLoading = false;
+        foodDbResults = [];
+        foodDbError = "Datenbank konnte nicht erreicht werden (bist du offline?).";
+        render();
+      });
   }
 
   /* ---------------- Kaufpause ---------------- */
@@ -1247,6 +1311,7 @@
       html += '<li class="tracker-row"><span class="tracker-name">'+(d===today?"Heute":d)+'</span><span class="tracker-streak">'+t+' kcal</span></li>';
     }
     html += '</ul></section>';
+    html += '<section>'+renderFoodDatabaseSearch()+'</section>';
     html += '<section>'+renderFoodLibrary()+'</section>';
     html += '<section>'+
       '<form class="add-form-col" id="nutritionGoalForm">'+
@@ -1254,6 +1319,57 @@
         '<button type="submit">Ziel speichern</button>'+
       '</form>'+
     '</section>';
+    return html;
+  }
+
+  function renderFoodDatabaseSearch(){
+    var html = '<h2 class="cat-title" style="--catcolor:var(--accent-sport)">Lebensmitteldatenbank (Open Food Facts)</h2>' +
+      '<form class="add-form" id="foodDbSearchForm">' +
+        '<input type="text" name="query" placeholder="Produkt suchen (z. B. Haferflocken, Skyr) …" value="' + escapeHtml(foodDbQuery) + '" maxlength="60" required>' +
+        '<button type="submit">Suchen</button>' +
+      '</form>';
+
+    if (foodDbLoading){
+      html += '<p class="empty-hint" style="margin-top:10px;">Suche läuft …</p>';
+      return html;
+    }
+    if (foodDbError){
+      html += '<p class="empty-hint" style="margin-top:10px;">' + escapeHtml(foodDbError) + '</p>';
+    }
+
+    if (foodDbSelected){
+      var calcKcal = Math.round((foodDbSelected.kcal100 * foodDbGrams) / 100);
+      html += '<div class="session-card" style="margin-top:12px;"><div class="session-body" style="padding-top:14px;">' +
+        '<div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">' +
+          '<div>' +
+            '<div class="exercise-name">' + escapeHtml(foodDbSelected.name) + '</div>' +
+            (foodDbSelected.brand ? '<div class="session-note">' + escapeHtml(foodDbSelected.brand) + '</div>' : '') +
+            '<div class="session-summary">' + foodDbSelected.kcal100 + ' kcal pro 100 g</div>' +
+          '</div>' +
+          '<button type="button" class="icon-btn" data-fooddb-close aria-label="Schließen">✕</button>' +
+        '</div>' +
+        '<div style="display:flex; align-items:center; gap:8px; margin-top:10px;">' +
+          '<input type="number" id="foodDbGramsInput" min="1" max="5000" value="' + foodDbGrams + '" style="width:95px; border:1px solid var(--line); border-radius:var(--radius); padding:8px 10px; font-size:0.9rem; background:var(--surface-raised); color:var(--ink);">' +
+          '<span style="font-size:0.88rem; color:var(--ink-soft);">g = <strong id="foodDbCalcKcal" style="color:var(--ink);">' + calcKcal + ' kcal</strong></span>' +
+        '</div>' +
+        '<div style="display:flex; gap:8px; margin-top:12px;">' +
+          '<button type="button" class="btn-wide primary" data-fooddb-log>Heute eintragen</button>' +
+          '<button type="button" class="btn-wide" data-fooddb-save-lib>Ins Nachschlagewerk (100g)</button>' +
+        '</div>' +
+      '</div></div>';
+    } else if (foodDbResults.length > 0){
+      html += '<ul class="tracker-list" style="margin-top:10px;">';
+      foodDbResults.forEach(function(item, idx){
+        html += '<li class="tracker-row" data-fooddb-select="' + idx + '" style="cursor:pointer; align-items:flex-start;">' +
+          '<div style="flex:1;">' +
+            '<div class="tracker-name" style="font-size:0.92rem;">' + escapeHtml(item.name) + '</div>' +
+            (item.brand ? '<div style="font-size:0.75rem; color:var(--ink-soft);">' + escapeHtml(item.brand) + '</div>' : '') +
+          '</div>' +
+          '<span class="tracker-streak" style="min-width:auto; font-size:0.85rem;">' + item.kcal100 + ' kcal/100g</span>' +
+        '</li>';
+      });
+      html += '</ul>';
+    }
     return html;
   }
 
@@ -2157,6 +2273,50 @@
       return;
     }
 
+    // ---- Ernährung & Lebensmitteldatenbank ----
+    el = ev.target.closest("[data-fooddb-select]");
+    if (el){
+      var fIdx = parseInt(el.getAttribute("data-fooddb-select"), 10);
+      if (foodDbResults[fIdx]){
+        foodDbSelected = foodDbResults[fIdx];
+        foodDbGrams = 100;
+        render();
+      }
+      return;
+    }
+
+    if (ev.target.closest("[data-fooddb-close]")){
+      foodDbSelected = null;
+      render();
+      return;
+    }
+
+    if (ev.target.closest("[data-fooddb-log]") && foodDbSelected){
+      var loggedKcal = Math.round((foodDbSelected.kcal100 * foodDbGrams) / 100);
+      var labelName = foodDbSelected.name + " (" + foodDbGrams + "g)";
+      data.nutritionEntries.push({
+        id: makeId(),
+        date: todayStr(),
+        name: labelName.slice(0, 60),
+        calories: loggedKcal
+      });
+      foodDbSelected = null;
+      save(); render();
+      return;
+    }
+
+    if (ev.target.closest("[data-fooddb-save-lib]") && foodDbSelected){
+      var libName = (foodDbSelected.name + " (100g)").slice(0, 40);
+      data.foodLibrary.push({
+        id: makeId(),
+        name: libName,
+        calories: foodDbSelected.kcal100
+      });
+      foodDbSelected = null;
+      save(); render();
+      return;
+    }
+
     // ---- Ernährung ----
     el = ev.target.closest("[data-nutrition-delete]");
     if (el){
@@ -2327,6 +2487,15 @@
   });
 
   document.getElementById("view").addEventListener("input", function(ev){
+    if (ev.target.id === "foodDbGramsInput" && foodDbSelected){
+      var gVal = parseFloat(ev.target.value);
+      if (!isNaN(gVal) && gVal > 0){
+        foodDbGrams = Math.round(gVal);
+        var calcEl = document.getElementById("foodDbCalcKcal");
+        if (calcEl) calcEl.textContent = Math.round((foodDbSelected.kcal100 * foodDbGrams) / 100) + " kcal";
+      }
+      return;
+    }
     if (ev.target.matches('#nutritionForm input[name="name"]')){
       var typedName = ev.target.value.trim().toLowerCase();
       var match = data.foodLibrary.find(function(f){ return f.name.toLowerCase()===typedName; });
@@ -2503,6 +2672,14 @@
           save(); render();
         }
       }
+      return;
+    }
+
+    form = ev.target.closest("#foodDbSearchForm");
+    if (form){
+      ev.preventDefault();
+      var qInput = form.querySelector('input[name="query"]');
+      searchOpenFoodFacts(qInput ? qInput.value : "");
       return;
     }
 
