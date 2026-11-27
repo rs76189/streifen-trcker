@@ -824,7 +824,7 @@
     return h>0 ? (h+" Std. "+m+" Min.") : (m+" Min.");
   }
 
-  /* ---------------- Ernährung & Lebensmitteldatenbank (Open Food Facts) ---------------- */
+  /* ---------------- Ernährung & Lebensmitteldatenbank (USDA FoodData Central + Fallback) ---------------- */
 
   var foodDbQuery = "";
   var foodDbResults = [];
@@ -833,6 +833,70 @@
   var foodDbSelected = null;
   var foodDbGrams = 100;
 
+  var COMMON_FOODS_FALLBACK = [
+    { code: "fb_haferflocken", name: "Haferflocken (Kernige / Zarte)", brand: "Grundnahrungsmittel", kcal100: 372 },
+    { code: "fb_skyr", name: "Skyr Natur", brand: "Molkerei", kcal100: 63 },
+    { code: "fb_magerquark", name: "Magerquark (0,2 % Fett)", brand: "Molkerei", kcal100: 68 },
+    { code: "fb_banane", name: "Banane", brand: "Obst", kcal100: 89 },
+    { code: "fb_apfel", name: "Apfel", brand: "Obst", kcal100: 52 },
+    { code: "fb_ei", name: "Ei (Hühnerei, gekocht/roh)", brand: "Grundnahrungsmittel", kcal100: 155 },
+    { code: "fb_haehnchenbrust", name: "Hähnchenbrustfilet (roh)", brand: "Fleisch", kcal100: 110 },
+    { code: "fb_reis_roh", name: "Basmati- / Langkornreis (roh)", brand: "Grundnahrungsmittel", kcal100: 350 },
+    { code: "fb_nudeln_roh", name: "Hartweizennudeln (roh)", brand: "Grundnahrungsmittel", kcal100: 355 },
+    { code: "fb_vollkornbrot", name: "Vollkornbrot / Roggenvollkornbrot", brand: "Bäckerei", kcal100: 210 },
+    { code: "fb_lachs", name: "Lachsfilet", brand: "Fisch", kcal100: 208 },
+    { code: "fb_avocado", name: "Avocado", brand: "Obst / Gemüse", kcal100: 160 },
+    { code: "fb_mandeln", name: "Mandeln", brand: "Nüsse", kcal100: 576 },
+    { code: "fb_olivenoel", name: "Olivenöl", brand: "Öle & Fette", kcal100: 884 },
+    { code: "fb_milch_15", name: "Milch (1,5 % Fett)", brand: "Molkerei", kcal100: 47 },
+    { code: "fb_griech_joghurt", name: "Griechischer Joghurt (10 % Fett)", brand: "Molkerei", kcal100: 133 },
+    { code: "fb_kartoffeln", name: "Kartoffeln", brand: "Gemüse", kcal100: 77 },
+    { code: "fb_kaese_gouda", name: "Junger Gouda (48 % Fett i.Tr.)", brand: "Käse", kcal100: 356 },
+    { code: "fb_thunfisch", name: "Thunfisch im eigenen Saft (abgetropft)", brand: "Fisch", kcal100: 108 },
+    { code: "fb_proteinpulver", name: "Whey Protein Pulver", brand: "Sportnahrung", kcal100: 395 }
+  ];
+
+  function translateSearchTerm(q){
+    var lower = q.toLowerCase().trim();
+    var map = {
+      "haferflocken": "oats rolled oats",
+      "hafer": "oats",
+      "skyr": "skyr yogurt",
+      "magerquark": "quark nonfat cheese",
+      "quark": "quark cheese",
+      "banane": "banana",
+      "bananen": "banana",
+      "apfel": "apple",
+      "äpfel": "apple",
+      "ei": "egg whole",
+      "eier": "egg whole",
+      "hähnchen": "chicken breast",
+      "hähnchenbrust": "chicken breast",
+      "reis": "rice white raw",
+      "nudeln": "pasta dry",
+      "vollkornbrot": "whole wheat bread",
+      "brot": "bread",
+      "lachs": "salmon atlantic",
+      "avocado": "avocado",
+      "mandeln": "almonds",
+      "milch": "milk reduced fat",
+      "joghurt": "yogurt greek",
+      "kartoffeln": "potatoes",
+      "käse": "cheddar gouda cheese",
+      "gouda": "gouda cheese",
+      "thunfisch": "tuna canned water"
+    };
+    return map[lower] || q;
+  }
+
+  function localFallbackSearch(q){
+    var terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+    return COMMON_FOODS_FALLBACK.filter(function(item){
+      var hay = (item.name + " " + item.brand).toLowerCase();
+      return terms.every(function(t){ return hay.indexOf(t) !== -1; });
+    });
+  }
+
   function nutritionEntriesForDate(dateStr){
     return data.nutritionEntries.filter(function(e){ return e.date===dateStr; });
   }
@@ -840,7 +904,19 @@
     return nutritionEntriesForDate(dateStr).reduce(function(s,e){ return s+e.calories; }, 0);
   }
 
-  function searchOpenFoodFacts(query){
+  function fetchWithTimeout(url, ms){
+    var controller = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    var timer = null;
+    if (controller && ms){
+      timer = setTimeout(function(){ controller.abort(); }, ms);
+    }
+    var opts = controller ? { signal: controller.signal } : {};
+    return fetch(url, opts).finally(function(){
+      if (timer) clearTimeout(timer);
+    });
+  }
+
+  function searchFoodDatabase(query){
     var q = (query || "").trim();
     foodDbQuery = q;
     foodDbSelected = null;
@@ -855,44 +931,66 @@
     foodDbError = "";
     render();
 
-    var url = "https://world.openfoodfacts.org/cgi/search.pl?search_terms=" +
-      encodeURIComponent(q) +
-      "&search_simple=1&action=process&json=1&page_size=12&fields=product_name,product_name_de,brands,nutriments,code";
+    var apiQuery = translateSearchTerm(q);
+    var usdaUrl = "https://api.nal.usda.gov/fdc/v1/foods/search?api_key=DEMO_KEY&query=" +
+      encodeURIComponent(apiQuery) + "&pageSize=12";
 
-    fetch(url)
+    fetchWithTimeout(usdaUrl, 6000)
       .then(function(res){
-        if (!res.ok) throw new Error("Netzwerkfehler (" + res.status + ")");
+        if (!res.ok) throw new Error("USDA status " + res.status);
         return res.json();
       })
       .then(function(json){
-        var products = (json && Array.isArray(json.products)) ? json.products : [];
+        var foods = (json && Array.isArray(json.foods)) ? json.foods : [];
         var mapped = [];
-        products.forEach(function(p){
-          var name = (p.product_name_de || p.product_name || "").trim();
-          var nutr = p.nutriments || {};
-          var kcal = nutr["energy-kcal_100g"];
-          if (typeof kcal !== "number" || isNaN(kcal)){
-            if (typeof nutr["energy-kcal"] === "number") kcal = nutr["energy-kcal"];
-            else if (typeof nutr["energy_100g"] === "number") kcal = Math.round(nutr["energy_100g"] / 4.184);
+        foods.forEach(function(f){
+          var desc = (f.description || "").trim();
+          var nutrients = Array.isArray(f.foodNutrients) ? f.foodNutrients : [];
+          var kcal = null;
+          for (var i = 0; i < nutrients.length; i++){
+            var n = nutrients[i];
+            var unit = (n.unitName || "").toUpperCase();
+            var name = (n.nutrientName || "").toLowerCase();
+            var num = (n.nutrientNumber || "").toString();
+            if (unit === "KCAL" && (num === "208" || name.indexOf("energy") !== -1 || name.indexOf("calories") !== -1)){
+              if (typeof n.value === "number" && !isNaN(n.value)){
+                kcal = Math.round(n.value);
+                break;
+              }
+            }
           }
-          if (name && typeof kcal === "number" && !isNaN(kcal) && kcal >= 0){
+          if (desc && typeof kcal === "number" && kcal >= 0){
             mapped.push({
-              code: p.code || makeId(),
-              name: name,
-              brand: (p.brands || "").split(",")[0].trim(),
-              kcal100: Math.round(kcal)
+              code: f.fdcId ? String(f.fdcId) : makeId(),
+              name: desc,
+              brand: (f.brandOwner || f.foodCategory || "USDA FoodData").trim(),
+              kcal100: kcal
             });
           }
         });
-        foodDbResults = mapped;
-        foodDbLoading = false;
-        foodDbError = mapped.length === 0 ? "Keine Treffer mit Kalorienangabe gefunden." : "";
-        render();
+
+        var localMatches = localFallbackSearch(q);
+        var combined = localMatches.concat(mapped);
+
+        if (combined.length > 0){
+          foodDbResults = combined;
+          foodDbLoading = false;
+          foodDbError = "";
+          render();
+          return;
+        }
+        throw new Error("No results");
       })
       .catch(function(){
-        foodDbLoading = false;
-        foodDbResults = [];
-        foodDbError = "Datenbank konnte nicht erreicht werden (bist du offline?).";
+        var localOnly = localFallbackSearch(q);
+        if (localOnly.length > 0){
+          foodDbResults = localOnly;
+          foodDbLoading = false;
+          foodDbError = "Externe API gerade nicht erreichbar – lokale Standardwerte angezeigt.";
+        } else {
+          foodDbResults = [];
+          foodDbError = "Keine Treffer gefunden (externe Datenbank ggf. blockiert/offline). Du kannst das Lebensmittel aber direkt oben eintragen.";
+        }
         render();
       });
   }
@@ -1323,7 +1421,7 @@
   }
 
   function renderFoodDatabaseSearch(){
-    var html = '<h2 class="cat-title" style="--catcolor:var(--accent-sport)">Lebensmitteldatenbank (Open Food Facts)</h2>' +
+    var html = '<h2 class="cat-title" style="--catcolor:var(--accent-sport)">Lebensmitteldatenbank (USDA + Basiswerte)</h2>' +
       '<form class="add-form" id="foodDbSearchForm">' +
         '<input type="text" name="query" placeholder="Produkt suchen (z. B. Haferflocken, Skyr) …" value="' + escapeHtml(foodDbQuery) + '" maxlength="60" required>' +
         '<button type="submit">Suchen</button>' +
@@ -2679,7 +2777,7 @@
     if (form){
       ev.preventDefault();
       var qInput = form.querySelector('input[name="query"]');
-      searchOpenFoodFacts(qInput ? qInput.value : "");
+      searchFoodDatabase(qInput ? qInput.value : "");
       return;
     }
 
