@@ -709,6 +709,12 @@
             enabled: !!p.enabled,
             restAlert: p.restAlert !== false,
             restVolume: typeof p.restVolume === "number" ? Math.min(1, Math.max(0.1, p.restVolume)) : 0.85,
+            morningEnabled: !!p.morningEnabled,
+            morningTime: p.morningTime || "07:30",
+            morningText: typeof p.morningText === "string" && p.morningText.trim() ? p.morningText : "Guten Morgen! Starte bewusst in den Tag und leg deine Prioritäten fest.",
+            eveningEnabled: !!p.eveningEnabled,
+            eveningTime: p.eveningTime || "21:30",
+            eveningText: typeof p.eveningText === "string" && p.eveningText.trim() ? p.eveningText : "Gute Nacht! Zeit für den Abend-Rückblick und einen ruhigen Abschluss.",
             dailyHabitsEnabled: !!p.dailyHabitsEnabled,
             dailyHabitsTime: p.dailyHabitsTime || "09:00",
             dailyTodosEnabled: !!p.dailyTodosEnabled,
@@ -724,6 +730,12 @@
       enabled: false,
       restAlert: true,
       restVolume: 0.85,
+      morningEnabled: false,
+      morningTime: "07:30",
+      morningText: "Guten Morgen! Starte bewusst in den Tag und leg deine Prioritäten fest.",
+      eveningEnabled: false,
+      eveningTime: "21:30",
+      eveningText: "Gute Nacht! Zeit für den Abend-Rückblick und einen ruhigen Abschluss.",
       dailyHabitsEnabled: false,
       dailyHabitsTime: "09:00",
       dailyTodosEnabled: false,
@@ -844,6 +856,22 @@
       notifSettings.lastFired.notes = today;
       saveNotifSettings();
     }
+
+    // 4. Eigene Erinnerung: Morgens
+    if (notifSettings.morningEnabled && shouldFire("morning", notifSettings.morningTime)){
+      var mText = (notifSettings.morningText || "").trim() || "Guten Morgen! Starte bewusst in den Tag.";
+      sendSystemNotification("Habits – Morgens", mText, "habits-morning");
+      notifSettings.lastFired.morning = today;
+      saveNotifSettings();
+    }
+
+    // 5. Eigene Erinnerung: Abends
+    if (notifSettings.eveningEnabled && shouldFire("evening", notifSettings.eveningTime)){
+      var eText = (notifSettings.eveningText || "").trim() || "Gute Nacht! Zeit für den Abend-Rückblick.";
+      sendSystemNotification("Habits – Abends", eText, "habits-evening");
+      notifSettings.lastFired.evening = today;
+      saveNotifSettings();
+    }
   }
 
   /* ---------------- Satzpausen-Timer (Sport) ---------------- */
@@ -860,6 +888,42 @@
     return { running:false, endMillis:0, remainingSeconds:90, defaultSeconds:90, finished:false };
   })();
   var restTickTimer = null;
+  var restWatchdogTimer = null;
+  var restAudioCtx = null;
+
+  function ensureRestAudioContext(){
+    try{
+      var AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      if (!restAudioCtx || restAudioCtx.state === "closed"){
+        restAudioCtx = new AudioCtx();
+      }
+      if (restAudioCtx.state === "suspended"){
+        restAudioCtx.resume().catch(function(){});
+      }
+      return restAudioCtx;
+    }catch(e){
+      return null;
+    }
+  }
+
+  function unlockRestAudioOnGesture(){
+    try{
+      var ctx = ensureRestAudioContext();
+      if (!ctx) return;
+      if (ctx.state === "suspended"){
+        ctx.resume().catch(function(){});
+      }
+      // Kurzer, unhörbarer Impuls bei Nutzer-Interaktion entsperrt WebAudio dauerhaft im Session-Kontext
+      var osc = ctx.createOscillator();
+      var gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime);
+      osc.stop(ctx.currentTime + 0.02);
+    }catch(e){}
+  }
 
   function saveRestTimer(){
     try{ localStorage.setItem(REST_TIMER_KEY, JSON.stringify(restTimerState)); }catch(e){}
@@ -873,39 +937,77 @@
 
   function playRestBeep(customVol){
     try{
-      if (navigator.vibrate) navigator.vibrate([250, 120, 250, 120, 350]);
+      if (navigator.vibrate) navigator.vibrate([300, 120, 300, 120, 450]);
       var vol = (typeof customVol === "number") ? customVol : (notifSettings.restVolume || 0.85);
       if (vol <= 0) return;
-      var AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      var ctx = new AudioCtx();
-      if (ctx.state === "suspended") ctx.resume();
+      var ctx = ensureRestAudioContext();
+      if (!ctx) return;
 
-      // Dreifacher, klar hörbarer Signalton (Triangle + Sine) mit einstellbarer Lautstärke
-      var times = [0, 0.24, 0.48];
-      var freqs = [880, 987.77, 1174.66];
-      times.forEach(function(offset, idx){
-        var osc1 = ctx.createOscillator();
-        var osc2 = ctx.createOscillator();
-        var gain = ctx.createGain();
-        osc1.type = "triangle";
-        osc2.type = "sine";
-        osc1.frequency.setValueAtTime(freqs[idx], ctx.currentTime + offset);
-        osc2.frequency.setValueAtTime(freqs[idx] * 1.5, ctx.currentTime + offset);
+      var doPlay = function(){
+        try{
+          var now = ctx.currentTime;
+          var times = [0, 0.24, 0.48, 0.74];
+          var freqs = [880, 987.77, 1174.66, 1318.51];
+          times.forEach(function(offset, idx){
+            var osc1 = ctx.createOscillator();
+            var osc2 = ctx.createOscillator();
+            var gain = ctx.createGain();
+            osc1.type = "triangle";
+            osc2.type = "sine";
+            osc1.frequency.setValueAtTime(freqs[idx], now + offset);
+            osc2.frequency.setValueAtTime(freqs[idx] * 1.5, now + offset);
 
-        var peakGain = Math.min(1.0, vol * 0.95);
-        gain.gain.setValueAtTime(0.001, ctx.currentTime + offset);
-        gain.gain.linearRampToValueAtTime(peakGain, ctx.currentTime + offset + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + 0.20);
+            var peakGain = Math.min(1.0, vol * 0.98);
+            gain.gain.setValueAtTime(0.001, now + offset);
+            gain.gain.linearRampToValueAtTime(peakGain, now + offset + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.21);
 
-        osc1.connect(gain);
-        osc2.connect(gain);
-        gain.connect(ctx.destination);
-        osc1.start(ctx.currentTime + offset);
-        osc2.start(ctx.currentTime + offset);
-        osc1.stop(ctx.currentTime + offset + 0.21);
-        osc2.stop(ctx.currentTime + offset + 0.21);
-      });
+            osc1.connect(gain);
+            osc2.connect(gain);
+            gain.connect(ctx.destination);
+            osc1.start(now + offset);
+            osc2.start(now + offset);
+            osc1.stop(now + offset + 0.22);
+            osc2.stop(now + offset + 0.22);
+          });
+        }catch(err){}
+      };
+
+      if (ctx.state === "suspended"){
+        ctx.resume().then(doPlay).catch(doPlay);
+      } else {
+        doPlay();
+      }
+    }catch(e){}
+  }
+
+  function scheduleServiceWorkerRestAlarm(endMillis){
+    try{
+      if ("serviceWorker" in navigator && navigator.serviceWorker.controller){
+        navigator.serviceWorker.controller.postMessage({
+          type: "SCHEDULE_REST_ALARM",
+          endMillis: endMillis,
+          enabled: !!(notifSettings.enabled && notifSettings.restAlert)
+        });
+      } else if ("serviceWorker" in navigator && navigator.serviceWorker.ready){
+        navigator.serviceWorker.ready.then(function(reg){
+          if (reg && reg.active){
+            reg.active.postMessage({
+              type: "SCHEDULE_REST_ALARM",
+              endMillis: endMillis,
+              enabled: !!(notifSettings.enabled && notifSettings.restAlert)
+            });
+          }
+        }).catch(function(){});
+      }
+    }catch(e){}
+  }
+
+  function cancelServiceWorkerRestAlarm(){
+    try{
+      if ("serviceWorker" in navigator && navigator.serviceWorker.controller){
+        navigator.serviceWorker.controller.postMessage({ type: "CANCEL_REST_ALARM" });
+      }
     }catch(e){}
   }
 
@@ -916,7 +1018,25 @@
     }
   }
 
+  function completeRestTimerIfDue(){
+    if (!restTimerState.running) return false;
+    var rem = getRestRemainingSeconds();
+    if (rem <= 0){
+      restTimerState.running = false;
+      restTimerState.remainingSeconds = 0;
+      restTimerState.finished = true;
+      saveRestTimer();
+      cancelServiceWorkerRestAlarm();
+      if (restTickTimer){ clearInterval(restTickTimer); restTickTimer = null; }
+      triggerRestFinishedAlerts();
+      if (activeTab === "sport") render();
+      return true;
+    }
+    return false;
+  }
+
   function startRestTimer(seconds){
+    unlockRestAudioOnGesture();
     var dur = (typeof seconds === "number" && seconds > 0)
       ? seconds
       : (restTimerState.remainingSeconds > 0 ? restTimerState.remainingSeconds : restTimerState.defaultSeconds);
@@ -925,6 +1045,7 @@
     restTimerState.running = true;
     restTimerState.finished = false;
     saveRestTimer();
+    scheduleServiceWorkerRestAlarm(restTimerState.endMillis);
     manageRestTicking();
   }
 
@@ -933,6 +1054,7 @@
       restTimerState.remainingSeconds = getRestRemainingSeconds();
       restTimerState.running = false;
       saveRestTimer();
+      cancelServiceWorkerRestAlarm();
     }
   }
 
@@ -944,14 +1066,17 @@
     restTimerState.finished = false;
     restTimerState.remainingSeconds = restTimerState.defaultSeconds;
     saveRestTimer();
+    cancelServiceWorkerRestAlarm();
   }
 
   function adjustRestTimer(delta){
+    unlockRestAudioOnGesture();
     var cur = getRestRemainingSeconds();
     var next = Math.max(5, cur + delta);
     restTimerState.remainingSeconds = next;
     if (restTimerState.running){
       restTimerState.endMillis = Date.now() + next * 1000;
+      scheduleServiceWorkerRestAlarm(restTimerState.endMillis);
     }
     restTimerState.finished = false;
     saveRestTimer();
@@ -959,22 +1084,19 @@
 
   function manageRestTicking(){
     if (restTickTimer){ clearInterval(restTickTimer); restTickTimer = null; }
-    if (restTimerState.running){
-      restTickTimer = setInterval(function(){
-        var rem = getRestRemainingSeconds();
-        if (rem <= 0){
-          restTimerState.running = false;
-          restTimerState.remainingSeconds = 0;
-          restTimerState.finished = true;
-          saveRestTimer();
-          clearInterval(restTickTimer);
-          restTickTimer = null;
-          triggerRestFinishedAlerts();
-          if (activeTab === "sport") render();
-          return;
+    if (!restWatchdogTimer){
+      restWatchdogTimer = setInterval(function(){
+        if (restTimerState.running){
+          completeRestTimerIfDue();
         }
+      }, 1000);
+    }
+    if (restTimerState.running){
+      if (completeRestTimerIfDue()) return;
+      restTickTimer = setInterval(function(){
+        if (completeRestTimerIfDue()) return;
         var el = document.getElementById("restTimerDisplay");
-        if (el) el.textContent = formatDuration(rem);
+        if (el) el.textContent = formatDuration(getRestRemainingSeconds());
       }, 250);
     }
   }
@@ -1397,7 +1519,48 @@
       html += '</section>';
     });
     html += renderTodayPrioritiesSection();
+    html += renderTodayRemindersSection();
     html += renderHoldoutSection();
+    return html;
+  }
+
+  function renderTodayRemindersSection(){
+    var permState = notificationSupportState();
+    var needsPerm = !(notifSettings.enabled && permState === "granted");
+    var html = '<section><h2 class="cat-title" style="--catcolor:var(--accent-habit)">Erinnerungen (Morgens &amp; Abends)</h2>';
+
+    if (needsPerm && (notifSettings.morningEnabled || notifSettings.eveningEnabled)){
+      html += '<div style="margin-bottom:10px; padding:8px 10px; background:var(--surface); border:1px solid var(--accent-habit); border-radius:var(--radius); display:flex; align-items:center; justify-content:space-between; gap:8px;">' +
+        '<span style="font-size:0.8rem; color:var(--ink);">System-Benachrichtigungen sind noch nicht erlaubt.</span>' +
+        '<button type="button" class="action-btn primary" data-notif-enable style="padding:5px 10px; font-size:0.8rem; white-space:nowrap;">Aktivieren</button>' +
+      '</div>';
+    }
+
+    html += '<div style="display:flex; flex-direction:column; gap:10px;">' +
+      '<div style="background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:10px;">' +
+        '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">' +
+          '<label style="display:flex; align-items:center; gap:8px; font-size:0.9rem; font-weight:600; cursor:pointer; flex:1;">' +
+            '<input type="checkbox" class="check-native" data-notif-toggle="morningEnabled"' + (notifSettings.morningEnabled ? ' checked' : '') + '>' +
+            '<span>☀️ Morgens</span>' +
+          '</label>' +
+          '<input type="time" value="' + escapeHtml(notifSettings.morningTime) + '" data-notif-time="morningTime" aria-label="Uhrzeit Morgens" style="border:1px solid var(--line); border-radius:var(--radius); padding:4px 6px; background:var(--surface-raised); color:var(--ink); font-family:var(--font-mono); font-size:0.84rem;">' +
+        '</div>' +
+        '<input type="text" data-notif-text="morningText" value="' + escapeHtml(notifSettings.morningText || "") + '" placeholder="Deine Erinnerung für morgens …" maxlength="140" style="width:100%; margin-top:8px; border:1px solid var(--line); border-radius:var(--radius); padding:7px 9px; font-size:0.85rem; background:var(--surface-raised); color:var(--ink);">' +
+      '</div>' +
+
+      '<div style="background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:10px;">' +
+        '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">' +
+          '<label style="display:flex; align-items:center; gap:8px; font-size:0.9rem; font-weight:600; cursor:pointer; flex:1;">' +
+            '<input type="checkbox" class="check-native" data-notif-toggle="eveningEnabled"' + (notifSettings.eveningEnabled ? ' checked' : '') + '>' +
+            '<span>🌙 Abends</span>' +
+          '</label>' +
+          '<input type="time" value="' + escapeHtml(notifSettings.eveningTime) + '" data-notif-time="eveningTime" aria-label="Uhrzeit Abends" style="border:1px solid var(--line); border-radius:var(--radius); padding:4px 6px; background:var(--surface-raised); color:var(--ink); font-family:var(--font-mono); font-size:0.84rem;">' +
+        '</div>' +
+        '<input type="text" data-notif-text="eveningText" value="' + escapeHtml(notifSettings.eveningText || "") + '" placeholder="Deine Erinnerung für abends …" maxlength="140" style="width:100%; margin-top:8px; border:1px solid var(--line); border-radius:var(--radius); padding:7px 9px; font-size:0.85rem; background:var(--surface-raised); color:var(--ink);">' +
+      '</div>' +
+    '</div>' +
+    '</section>';
+
     return html;
   }
 
@@ -2260,7 +2423,29 @@
           '</div>' +
         '</div>' +
 
-        '<div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--line); display:flex; flex-direction:column; gap:10px;">' +
+        '<div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--line); display:flex; flex-direction:column; gap:12px;">' +
+          '<div style="background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:10px;">' +
+            '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">' +
+              '<label style="display:flex; align-items:center; gap:8px; font-size:0.9rem; font-weight:600; cursor:pointer; flex:1;">' +
+                '<input type="checkbox" class="check-native" data-notif-toggle="morningEnabled"' + (notifSettings.morningEnabled ? ' checked' : '') + '>' +
+                '<span>☀️ Morgens-Erinnerung</span>' +
+              '</label>' +
+              '<input type="time" value="' + escapeHtml(notifSettings.morningTime) + '" data-notif-time="morningTime" style="border:1px solid var(--line); border-radius:var(--radius); padding:4px 6px; background:var(--surface-raised); color:var(--ink); font-family:var(--font-mono); font-size:0.84rem;">' +
+            '</div>' +
+            '<input type="text" data-notif-text="morningText" value="' + escapeHtml(notifSettings.morningText || "") + '" placeholder="Deine Erinnerung für morgens …" maxlength="140" style="width:100%; margin-top:8px; border:1px solid var(--line); border-radius:var(--radius); padding:7px 9px; font-size:0.85rem; background:var(--surface-raised); color:var(--ink);">' +
+          '</div>' +
+
+          '<div style="background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:10px;">' +
+            '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">' +
+              '<label style="display:flex; align-items:center; gap:8px; font-size:0.9rem; font-weight:600; cursor:pointer; flex:1;">' +
+                '<input type="checkbox" class="check-native" data-notif-toggle="eveningEnabled"' + (notifSettings.eveningEnabled ? ' checked' : '') + '>' +
+                '<span>🌙 Abends-Erinnerung</span>' +
+              '</label>' +
+              '<input type="time" value="' + escapeHtml(notifSettings.eveningTime) + '" data-notif-time="eveningTime" style="border:1px solid var(--line); border-radius:var(--radius); padding:4px 6px; background:var(--surface-raised); color:var(--ink); font-family:var(--font-mono); font-size:0.84rem;">' +
+            '</div>' +
+            '<input type="text" data-notif-text="eveningText" value="' + escapeHtml(notifSettings.eveningText || "") + '" placeholder="Deine Erinnerung für abends …" maxlength="140" style="width:100%; margin-top:8px; border:1px solid var(--line); border-radius:var(--radius); padding:7px 9px; font-size:0.85rem; background:var(--surface-raised); color:var(--ink);">' +
+          '</div>' +
+
           '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">' +
             '<label style="display:flex; align-items:center; gap:8px; font-size:0.88rem; cursor:pointer; flex:1;">' +
               '<input type="checkbox" class="check-native" data-notif-toggle="dailyHabitsEnabled"' + (notifSettings.dailyHabitsEnabled ? ' checked' : '') + '>' +
@@ -2845,6 +3030,12 @@
   });
 
   document.getElementById("view").addEventListener("input", function(ev){
+    if (ev.target.matches("[data-notif-text]")){
+      var txtKey = ev.target.getAttribute("data-notif-text");
+      notifSettings[txtKey] = ev.target.value.slice(0, 140);
+      saveNotifSettings();
+      return;
+    }
     if (ev.target.matches("[data-rest-volume]")){
       var pct = parseInt(ev.target.value, 10);
       if (!isNaN(pct)){
@@ -3223,7 +3414,54 @@
     });
   }
 
-  setInterval(checkScheduledReminders, 20000);
+  function syncOnResumeOrWake(){
+    completeRestTimerIfDue();
+    checkScheduledReminders();
+    if (restTimerState.running){
+      scheduleServiceWorkerRestAlarm(restTimerState.endMillis);
+      manageRestTicking();
+    }
+    if (activeTab === "sport") render();
+  }
+
+  document.addEventListener("visibilitychange", function(){
+    if (document.visibilityState === "visible"){
+      ensureRestAudioContext();
+      syncOnResumeOrWake();
+    }
+  });
+  window.addEventListener("focus", syncOnResumeOrWake);
+  window.addEventListener("pageshow", syncOnResumeOrWake);
+
+  if ("serviceWorker" in navigator){
+    navigator.serviceWorker.addEventListener("message", function(event){
+      if (event.data && event.data.type === "REST_TIMER_ALARM_DUE"){
+        if (restTimerState.running || Date.now() >= restTimerState.endMillis){
+          restTimerState.running = false;
+          restTimerState.remainingSeconds = 0;
+          restTimerState.finished = true;
+          saveRestTimer();
+          triggerRestFinishedAlerts();
+          if (activeTab === "sport") render();
+        }
+      }
+    });
+  }
+
+  // On initial load, check if a previously running rest timer already expired while closed/locked
+  if (restTimerState.running && Date.now() >= restTimerState.endMillis){
+    restTimerState.running = false;
+    restTimerState.remainingSeconds = 0;
+    restTimerState.finished = true;
+    saveRestTimer();
+  } else if (restTimerState.running){
+    scheduleServiceWorkerRestAlarm(restTimerState.endMillis);
+  }
+
+  setInterval(function(){
+    checkScheduledReminders();
+    if (restTimerState.running) completeRestTimerIfDue();
+  }, 5000);
   checkScheduledReminders();
   render();
 })();
